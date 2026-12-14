@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import {
+  syncFactoryChargeToCashFlow,
+  deleteFactoryChargeFromCashFlow,
+} from '@/lib/fluxo-caixa';
 
 export async function POST(request: Request) {
   try {
@@ -38,7 +42,10 @@ export async function POST(request: Request) {
 
      if (statusToUpdate) {
         // Verificar se o pedido existe antes de atualizar
-        const orderExists = await prisma.order.findUnique({ where: { id: orderId } });
+        const orderExists = await prisma.order.findUnique({
+           where: { id: orderId },
+           include: { user: { select: { name: true } } }
+        });
         if (!orderExists) {
            console.warn(`[Asaas Webhook] Pedido ${orderId} não encontrado no banco.`);
            return NextResponse.json({ error: "Pedido não encontrado" }, { status: 404 });
@@ -56,6 +63,27 @@ export async function POST(request: Request) {
            data: dataToUpdate
         });
         console.log(`[Asaas Webhook] Pedido ${orderId} atualizado para status: ${statusToUpdate}${payment.dueDate ? ` e vencimento: ${payment.dueDate}` : ''}`);
+
+        // Sincronizar alterações/cancelamentos com o Fluxo de Caixa do Dashboard Financeiro
+        if (payment.id) {
+           if (event === "PAYMENT_DELETED") {
+              await deleteFactoryChargeFromCashFlow(payment.id);
+           } else if (event === "PAYMENT_UPDATED") {
+              const dueDate = payment.dueDate || orderExists.asaasPaymentDueDate;
+              if (dueDate) {
+                 await syncFactoryChargeToCashFlow({
+                    asaasPaymentId: payment.id,
+                    orderNumber: orderExists.displayId || orderId,
+                    customerName: orderExists.user?.name || '',
+                    totalPrice: payment.value !== undefined ? Number(payment.value) : orderExists.totalPrice,
+                    dueDate,
+                    issueDate: payment.dateCreated || orderExists.createdAt,
+                    paymentUrl: payment.bankSlipUrl || payment.invoiceUrl || orderExists.asaasPaymentUrl || '',
+                    originEvent: 'updated',
+                 });
+              }
+           }
+        }
      }
 
      return NextResponse.json({ success: true, received: true });

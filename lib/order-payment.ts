@@ -1,6 +1,6 @@
 import prisma from '@/lib/prisma';
 import { createAsaasCustomer, createAsaasPayment, getAsaasPayment } from '@/lib/asaas';
-import { appendRowToSheet } from '@/lib/google-sheets';
+import { syncFactoryChargeToCashFlow, notifyChargeGenerated } from '@/lib/fluxo-caixa';
 
 export async function createPaymentForOrder(orderId: string) {
   const order = await (prisma.order as any).findUnique({
@@ -78,15 +78,21 @@ export async function createPaymentForOrder(orderId: string) {
     console.error("[Payment Helper] Error updating order raw SQL:", dbError);
   }
 
-  console.log("[Payment Helper] Appending to Google Sheets...");
-  await appendRowToSheet({
-    orderId: (order as any).displayId || orderId,
+  console.log("[Payment Helper] Syncing charge to Fluxo de Caixa...");
+  const orderNumber = (order as any).displayId || orderId;
+  const paymentUrl = fullPayment.bankSlipUrl || payment.invoiceUrl || '';
+  await syncFactoryChargeToCashFlow({
+    asaasPaymentId: payment.id,
+    orderNumber,
     customerName: order.user.name,
     totalPrice: order.totalPrice,
-    paymentUrl: fullPayment.bankSlipUrl || payment.invoiceUrl || '',
     dueDate: payment.dueDate,
-    status: payment.status || 'PENDING'
+    issueDate: fullPayment.dateCreated || payment.dateCreated || order.createdAt,
+    paymentUrl,
+    originEvent: 'created',
   });
+
+  await notifyChargeGenerated(orderNumber);
 
   return {
     paymentUrl: fullPayment.bankSlipUrl || payment.invoiceUrl,
