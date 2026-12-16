@@ -4,7 +4,7 @@ export interface SyncFactoryChargeParams {
   customerName: string;
   totalPrice: number;
   dueDate: string;
-  issueDate?: string;
+  issueDate?: Date | string;
   paymentUrl?: string;
   obs?: string;
   originEvent?: 'created' | 'updated';
@@ -92,12 +92,18 @@ export async function syncFactoryChargeToCashFlow(data: SyncFactoryChargeParams)
   const dueDate = formatDateYYYYMMDD(data.dueDate);
   const issueDate = formatDateYYYYMMDD(data.issueDate);
 
+  const defaultObs =
+    data.originEvent === 'updated'
+      ? `Pedido Fábrica #${data.orderNumber} — valor/dados atualizados`
+      : `Pedido Fábrica #${data.orderNumber}`;
+
   const payload = {
     externalId,
     sourceSystem: 'pdv-fabrica',
     requiresApproval: true,
     originEvent: data.originEvent || 'created',
     businessUnit: 'conta-fabrica',
+    centroDeCusto: 'FABRICA',
     pagRec: 'Recebimento',
     issueDate,
     dueDate,
@@ -106,8 +112,9 @@ export async function syncFactoryChargeToCashFlow(data: SyncFactoryChargeParams)
     clienteFornecedor: normalizeStoreName(data.customerName),
     conta: 'Clara',
     valor: Math.abs(Number(data.totalPrice)),
-    obs: data.obs || '',
+    obs: data.obs || defaultObs,
     paymentUrl: data.paymentUrl || '',
+    attachmentUrl: data.paymentUrl || '',
     mesCompetencia: '',
     categoria: '',
     isEstimated: false,
@@ -170,6 +177,13 @@ export async function deleteFactoryChargeFromCashFlow(asaasPaymentId: string) {
         return null;
       }
       const err = await response.json().catch(() => ({}));
+      if (response.status === 409) {
+        console.warn(
+          `[Fluxo de Caixa] Conflito (409) ao cancelar ${externalId}: lançamento já confirmado/baixado no banco. Necessário estorno manual no Financeiro.`,
+          err.error || ''
+        );
+        return { conflict: true, ...err };
+      }
       console.error(
         `[Fluxo de Caixa] Erro ao remover cobrança ${externalId} (${response.status}):`,
         err.error || response.statusText

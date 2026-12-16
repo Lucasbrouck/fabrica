@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { OrderStatus } from '@prisma/client';
+import {
+  syncFactoryChargeToCashFlow,
+  deleteFactoryChargeFromCashFlow,
+} from '@/lib/fluxo-caixa';
 
 export async function GET(
   request: Request,
@@ -71,7 +75,10 @@ export async function PATCH(
 
     const existingOrder = await prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: true }
+      include: {
+        items: true,
+        user: { select: { name: true } },
+      }
     });
 
     if (!existingOrder) {
@@ -114,6 +121,33 @@ export async function PATCH(
         } : undefined
       } as any,
     });
+    
+    // Sincroniza alterações ou cancelamento com o Fluxo de Caixa caso já exista cobrança emitida
+    if (existingOrder.asaasPaymentId) {
+      const orderNumber = existingOrder.displayId || orderId;
+
+      if (status === 'CANCELLED' && existingOrder.status !== 'CANCELLED') {
+        await deleteFactoryChargeFromCashFlow(existingOrder.asaasPaymentId);
+      } else if (
+        status !== 'CANCELLED' &&
+        (finalTotal !== existingOrder.totalPrice || items !== undefined || discount !== undefined)
+      ) {
+        const dueDate = existingOrder.asaasPaymentDueDate;
+        if (dueDate) {
+          await syncFactoryChargeToCashFlow({
+            asaasPaymentId: existingOrder.asaasPaymentId,
+            orderNumber,
+            customerName: existingOrder.user?.name || '',
+            totalPrice: finalTotal,
+            dueDate,
+            issueDate: existingOrder.createdAt,
+            paymentUrl: existingOrder.asaasPaymentUrl || '',
+            obs: `Pedido Fábrica #${orderNumber} — valor atualizado após ajuste no pedido`,
+            originEvent: 'updated',
+          });
+        }
+      }
+    }
     
     return NextResponse.json(order);
   } catch (error: any) {
