@@ -6,7 +6,8 @@ import {
   Clock, CheckCircle2, Truck, CheckCircle, XCircle, 
   ShoppingBasket, Plus, Minus, X, Search, FileText, 
   Loader2, LogOut, PlusCircle, User, Tag, ArrowRight,
-  Filter, ChevronRight, MoreVertical, Package, ChevronDown, ChevronUp
+  Filter, ChevronRight, MoreVertical, Package, ChevronDown, ChevronUp,
+  Pencil, Trash2, AlertTriangle
 } from "lucide-react";
 import { formatPrice, cn } from "@/lib/utils";
 import { OrderStatus } from "@prisma/client";
@@ -35,9 +36,17 @@ export default function AdminOrders() {
   const [modalDiscount, setModalDiscount] = useState<number>(0);
   const [userSearch, setUserSearch] = useState("");
   const [productSearch, setProductSearch] = useState("");
+  const [editDiscount, setEditDiscount] = useState<number>(0);
+  const [editShipping, setEditShipping] = useState<number>(0);
+  const [editTax, setEditTax] = useState<number>(0);
+  const [editNotes, setEditNotes] = useState<string>("");
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [itemsCollapsed, setItemsCollapsed] = useState(true);
 
   const router = useRouter();
+
+  const EDITABLE_STATUSES = ["PLACED", "CONFIRMED", "PREPARING", "READY_FOR_PICKUP"];
+  const canEditOrder = (order: any) => Boolean(order && EDITABLE_STATUSES.includes(order.status));
 
   const fetchOrders = async () => {
     const res = await fetch("/api/orders");
@@ -66,12 +75,117 @@ export default function AdminOrders() {
     return () => clearInterval(interval);
   }, []);
 
+  const populateEditState = (order: any) => {
+    const clonedItems = (order.items || []).map((item: any) => ({
+      id: item.id,
+      productId: item.productId,
+      product: item.product || products.find((p) => p.id === item.productId) || null,
+      quantity: Number(item.quantity) || 1,
+      price: Number(item.price) || 0,
+    }));
+    setEditingItems(clonedItems);
+    setEditDiscount(Number(order.discount) || 0);
+    setEditShipping(Number(order.shipping) || 0);
+    setEditTax(Number(order.tax) || 0);
+    setEditNotes(order.notes || "");
+    setSearchQuery("");
+  };
+
   const handleOpenModal = (order: any) => {
     setSelectedOrder(order);
     setModalDiscount(order.discount || 0);
-    setEditingItems(JSON.parse(JSON.stringify(order.items)));
+    populateEditState(order);
     setIsEditing(false);
     setItemsCollapsed(true);
+  };
+
+  const handleOpenEdit = (order: any) => {
+    setSelectedOrder(order);
+    setModalDiscount(order.discount || 0);
+    populateEditState(order);
+    setIsEditing(true);
+  };
+
+  const updateEditingItemQuantity = (product: any, delta: number) => {
+    setEditingItems(prev => {
+      const existing = prev.find(item => item.productId === product.id);
+      if (existing) {
+        const newQuantity = existing.quantity + delta;
+        if (newQuantity <= 0) {
+          return prev.filter(item => item.productId !== product.id);
+        }
+        return prev.map(item =>
+          item.productId === product.id ? { ...item, quantity: newQuantity } : item
+        );
+      }
+      if (delta > 0) {
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            product,
+            quantity: delta,
+            price: Number(product.price) || 0,
+          },
+        ];
+      }
+      return prev;
+    });
+  };
+
+  const setEditingItemQuantity = (productId: string, rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    if (Number.isNaN(parsed) || parsed < 1) return;
+    setEditingItems(prev =>
+      prev.map(item => (item.productId === productId ? { ...item, quantity: parsed } : item))
+    );
+  };
+
+  const removeEditingItem = (productId: string) => {
+    setEditingItems(prev => prev.filter(item => item.productId !== productId));
+  };
+
+  const handleSaveEdit = async () => {
+    if (!selectedOrder || editingItems.length === 0) return;
+    const hasInvalidQty = editingItems.some(
+      (item: any) => !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1
+    );
+    if (hasInvalidQty) {
+      alert("Todos os itens precisam ter quantidade mínima de 1.");
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const res = await fetch(`/api/orders/${selectedOrder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: editingItems.map((item: any) => ({
+            productId: item.productId,
+            quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+            price: Number(item.price),
+          })),
+          discount: Math.max(0, Number(editDiscount) || 0),
+          shipping: Math.max(0, Number(editShipping) || 0),
+          tax: Math.max(0, Number(editTax) || 0),
+          notes: editNotes.trim() ? editNotes.trim() : null,
+        }),
+      });
+
+      if (res.ok) {
+        await fetchOrders();
+        setIsEditing(false);
+        setSelectedOrder(null);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Erro ao salvar alterações do pedido");
+      }
+    } catch (error) {
+      alert("Erro de conexão ao salvar alterações do pedido");
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const hasAutoOpenedOrderRef = useRef(false);
@@ -400,6 +514,16 @@ export default function AdminOrders() {
                     </td>
                     <td className="px-6 py-5 text-right" onClick={(e) => e.stopPropagation()}>
                        <div className="flex justify-end gap-2">
+                        {canEditOrder(order) && (
+                          <Button
+                            size="sm"
+                            className="bg-amber-500 hover:bg-amber-600 text-white h-8 px-3 rounded-lg text-[10px] font-bold flex items-center gap-1"
+                            onClick={() => handleOpenEdit(order)}
+                          >
+                            <Pencil size={12} />
+                            Editar
+                          </Button>
+                        )}
                         {order.status === "PLACED" ? (
                           <Button size="sm" className="bg-blue-600 hover:bg-blue-700 h-8 px-3 rounded-lg text-[10px] font-bold" onClick={() => updateStatus(order.id, "PREPARING")}>
                             Aceitar
@@ -429,7 +553,7 @@ export default function AdminOrders() {
                 );
               }) : (
                 <tr>
-                   <td colSpan={6} className="px-6 py-20 text-center">
+                   <td colSpan={7} className="px-6 py-20 text-center">
                       <div className="flex flex-col items-center gap-3 opacity-20">
                          <ShoppingBasket size={48} />
                          <p className="font-black uppercase tracking-widest text-sm">Nenhum pedido encontrado</p>
@@ -489,7 +613,21 @@ export default function AdminOrders() {
 
                   <div className="flex justify-between items-center pt-2 border-t border-slate-50 text-slate-400 text-[10px] font-bold">
                      <span>{new Date(order.createdAt).toLocaleDateString('pt-BR')} {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                     <ChevronRight size={16} className="text-slate-300" />
+                     <div className="flex items-center gap-2">
+                       {canEditOrder(order) && (
+                         <button
+                           onClick={(e) => {
+                             e.stopPropagation();
+                             handleOpenEdit(order);
+                           }}
+                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold"
+                         >
+                           <Pencil size={11} />
+                           Editar
+                         </button>
+                       )}
+                       <ChevronRight size={16} className="text-slate-300" />
+                     </div>
                   </div>
                 </div>
               );
@@ -725,32 +863,317 @@ export default function AdminOrders() {
         </div>
       )}
 
-      {/* Modal Detalhes */}
+      {/* Modal Detalhes / Edição */}
       {selectedOrder && (
          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-            <div className="bg-white rounded-[2.5rem] shadow-2xl w-full max-w-2xl h-auto max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-300">
-               <div className="p-8 border-b border-slate-50 shrink-0 flex justify-between items-center">
-                  <div className="flex items-center gap-4">
-                     <div className="p-4 bg-blue-50 text-blue-600 rounded-2xl">
-                        <ShoppingBasket size={24} />
+            <div className={cn(
+              "bg-white rounded-[2.5rem] shadow-2xl w-full flex flex-col overflow-hidden animate-in zoom-in-95 duration-300",
+              isEditing ? "max-w-5xl h-[88vh]" : "max-w-2xl h-auto max-h-[90vh]"
+            )}>
+               <div className="p-6 md:p-8 border-b border-slate-50 shrink-0 flex justify-between items-center gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                     <div className={cn(
+                       "p-3.5 md:p-4 rounded-2xl shrink-0",
+                       isEditing ? "bg-amber-50 text-amber-600" : "bg-blue-50 text-blue-600"
+                     )}>
+                        {isEditing ? <Pencil size={24} /> : <ShoppingBasket size={24} />}
                      </div>
-                     <div>
-                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Pedido #{selectedOrder.displayId}</p>
-                        <h2 className="text-xl font-bold text-slate-900">{selectedOrder.user?.name}</h2>
+                     <div className="min-w-0">
+                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">
+                          {isEditing ? `Editando Pedido #${selectedOrder.displayId}` : `Pedido #${selectedOrder.displayId}`}
+                        </p>
+                        <h2 className="text-lg md:text-xl font-bold text-slate-900 truncate">{selectedOrder.user?.name}</h2>
                      </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                     <button 
-                       onClick={() => window.open(`/api/orders/${selectedOrder.id}/pdf`, "_blank")}
-                       className="p-2 text-slate-500 hover:text-blue-600 transition-colors bg-slate-50 hover:bg-blue-50 rounded-xl flex items-center gap-1 text-xs font-bold border border-slate-100"
+                  <div className="flex items-center gap-2 shrink-0">
+                     {isEditing ? (
+                       <button
+                         onClick={() => {
+                           populateEditState(selectedOrder);
+                           setIsEditing(false);
+                         }}
+                         className="p-2 px-3 text-slate-500 hover:text-slate-700 transition-colors bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold border border-slate-100"
+                       >
+                         Voltar aos Detalhes
+                       </button>
+                     ) : (
+                       <>
+                         {canEditOrder(selectedOrder) && (
+                           <button
+                             onClick={() => handleOpenEdit(selectedOrder)}
+                             className="p-2 px-3 text-amber-700 hover:text-amber-800 transition-colors bg-amber-50 hover:bg-amber-100 rounded-xl flex items-center gap-1.5 text-xs font-bold border border-amber-200"
+                           >
+                             <Pencil size={15} /> <span>Editar</span>
+                           </button>
+                         )}
+                         <button 
+                           onClick={() => window.open(`/api/orders/${selectedOrder.id}/pdf`, "_blank")}
+                           className="p-2 text-slate-500 hover:text-blue-600 transition-colors bg-slate-50 hover:bg-blue-50 rounded-xl flex items-center gap-1 text-xs font-bold border border-slate-100"
+                         >
+                           <FileText size={16} /> <span>Romaneio</span>
+                         </button>
+                       </>
+                     )}
+                     <button
+                       onClick={() => {
+                         setIsEditing(false);
+                         setSelectedOrder(null);
+                       }}
+                       className="p-2 text-slate-400 hover:text-slate-600"
                      >
-                       <FileText size={16} /> <span>Romaneio</span>
+                       <X size={24} />
                      </button>
-                     <button onClick={() => setSelectedOrder(null)} className="p-2 text-slate-400 hover:text-slate-600"><X size={24} /></button>
                   </div>
                </div>
-               
-               <div className="flex-1 overflow-y-auto p-8 pt-6 space-y-6 custom-scrollbar">
+
+               {isEditing ? (
+                 <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+                   {/* Left Column: Product Catalog */}
+                   <div className="flex-1 flex flex-col bg-slate-50 border-b lg:border-b-0 lg:border-r border-slate-100 overflow-hidden min-h-[240px]">
+                     <div className="p-5 space-y-3 shrink-0">
+                       <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Adicionar Produtos</h3>
+                       <div className="relative">
+                         <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                         <input
+                           type="text"
+                           placeholder="Pesquisar produtos..."
+                           value={searchQuery}
+                           onChange={(e) => setSearchQuery(e.target.value)}
+                           className="w-full pl-12 pr-4 py-3 rounded-2xl border-none bg-white shadow-sm focus:ring-2 focus:ring-blue-500/20 text-sm"
+                         />
+                       </div>
+                     </div>
+
+                     <div className="flex-1 overflow-y-auto p-5 pt-0 custom-scrollbar">
+                       <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                         {products
+                           .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()))
+                           .map(p => {
+                             const existingItem = editingItems.find(item => item.productId === p.id);
+                             const quantity = existingItem?.quantity || 0;
+
+                             return (
+                               <div
+                                 key={p.id}
+                                 className={cn(
+                                   "bg-white p-3 rounded-2xl border transition-all flex flex-col justify-between min-h-[116px]",
+                                   quantity > 0 ? "border-blue-600 ring-2 ring-blue-500/10 shadow-md" : "border-slate-200"
+                                 )}
+                               >
+                                 <div>
+                                   <h4 className="font-bold text-slate-800 text-[11px] uppercase mb-1 line-clamp-2 leading-tight">{p.name}</h4>
+                                   <p className="text-blue-600 font-black text-sm">{formatPrice(p.price)}</p>
+                                 </div>
+
+                                 <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-50">
+                                   {quantity === 0 ? (
+                                     <button
+                                       onClick={() => updateEditingItemQuantity(p, 1)}
+                                       className="w-full flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-50 hover:bg-blue-50 text-slate-500 hover:text-blue-600 transition-colors text-[10px] font-black uppercase"
+                                     >
+                                       <Plus size={14} /> Adicionar
+                                     </button>
+                                   ) : (
+                                     <div className="flex items-center justify-between w-full">
+                                       <button
+                                         onClick={() => updateEditingItemQuantity(p, -1)}
+                                         className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                       >
+                                         <Minus size={14} />
+                                       </button>
+                                       <span className="text-sm font-black text-blue-600">{quantity}</span>
+                                       <button
+                                         onClick={() => updateEditingItemQuantity(p, 1)}
+                                         className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                                       >
+                                         <Plus size={14} />
+                                       </button>
+                                     </div>
+                                   )}
+                                 </div>
+                               </div>
+                             );
+                           })}
+                       </div>
+                     </div>
+                   </div>
+
+                   {/* Right Column: Edited Items, Notes & Totals */}
+                   <div className="w-full lg:w-[400px] flex flex-col bg-white overflow-hidden">
+                     {selectedOrder.asaasPaymentId && (
+                       <div className="mx-4 mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-amber-800 shrink-0">
+                         <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600" />
+                         <p className="text-[11px] font-semibold leading-snug">
+                           Este pedido já possui cobrança emitida no Asaas. Alterar valores atualiza o pedido e o Fluxo de Caixa, mas o boleto no Asaas não é alterado automaticamente.
+                         </p>
+                       </div>
+                     )}
+
+                     <div className="flex-1 overflow-y-auto p-4 space-y-2 custom-scrollbar bg-slate-50/30">
+                       <div className="flex justify-between items-center px-1">
+                         <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                           Itens do Pedido ({editingItems.reduce((acc, i) => acc + (Number(i.quantity) || 0), 0)} un.)
+                         </h3>
+                       </div>
+
+                       {editingItems.length === 0 ? (
+                         <div className="h-full flex flex-col items-center justify-center py-12 opacity-30 text-slate-900 space-y-2">
+                           <ShoppingBasket size={32} />
+                           <p className="text-[10px] font-black uppercase tracking-widest">Adicione pelo menos 1 item</p>
+                         </div>
+                       ) : (
+                         editingItems.map((item: any) => (
+                           <div key={item.productId} className="flex items-center gap-2 p-2.5 bg-white rounded-xl border border-slate-100 shadow-sm">
+                             <div className="flex-1 min-w-0">
+                               <p className="font-bold text-slate-800 text-[11px] uppercase truncate leading-tight">
+                                 {item.product?.name || "Produto"}
+                               </p>
+                               <div className="flex items-center gap-2 mt-0.5 text-[10px]">
+                                 <span className="text-slate-400 font-semibold">{formatPrice(item.price)} un.</span>
+                                 <span className="text-blue-600 font-black">{formatPrice(item.price * item.quantity)}</span>
+                               </div>
+                             </div>
+
+                             <div className="flex items-center gap-1 shrink-0">
+                               <button
+                                 onClick={() =>
+                                   item.quantity > 1
+                                     ? updateEditingItemQuantity({ id: item.productId, price: item.price }, -1)
+                                     : removeEditingItem(item.productId)
+                                 }
+                                 className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                               >
+                                 <Minus size={12} />
+                               </button>
+                               <input
+                                 type="number"
+                                 min={1}
+                                 value={item.quantity}
+                                 onChange={(e) => setEditingItemQuantity(item.productId, e.target.value)}
+                                 className="w-12 text-center text-xs font-black text-slate-800 bg-slate-50 border border-slate-200 rounded-md py-1 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                               />
+                               <button
+                                 onClick={() => updateEditingItemQuantity({ id: item.productId, price: item.price }, 1)}
+                                 className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                               >
+                                 <Plus size={12} />
+                               </button>
+                               <button
+                                 onClick={() => removeEditingItem(item.productId)}
+                                 className="p-1.5 text-slate-300 hover:text-red-600 hover:bg-red-50 rounded-md transition-all"
+                                 title="Remover item"
+                               >
+                                 <Trash2 size={14} />
+                               </button>
+                             </div>
+                           </div>
+                         ))
+                       )}
+                     </div>
+
+                     <div className="p-4 border-t border-slate-100 space-y-3 shrink-0 bg-white">
+                       <div>
+                         <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">
+                           Observações
+                         </label>
+                         <textarea
+                           rows={2}
+                           value={editNotes}
+                           onChange={(e) => setEditNotes(e.target.value)}
+                           placeholder="Observações ou divergências do pedido..."
+                           className="w-full rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 resize-none"
+                         />
+                       </div>
+
+                       {(() => {
+                         const editSubtotal = editingItems.reduce(
+                           (acc: number, item: any) => acc + Number(item.price) * Number(item.quantity),
+                           0
+                         );
+                         const editFinalTotal = Math.max(
+                           0,
+                           editSubtotal +
+                             (Number(editShipping) || 0) +
+                             (Number(editTax) || 0) -
+                             (Number(editDiscount) || 0)
+                         );
+
+                         return (
+                           <div className="space-y-1.5 bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                             <div className="flex justify-between items-center text-[10px] font-bold text-slate-500">
+                               <span>SUBTOTAL</span>
+                               <span>{formatPrice(editSubtotal)}</span>
+                             </div>
+                             <div className="flex justify-between items-center text-[10px] font-bold text-slate-600">
+                               <span>FRETE (R$)</span>
+                               <input
+                                 type="number"
+                                 min={0}
+                                 step="0.01"
+                                 value={editShipping}
+                                 onChange={(e) => setEditShipping(Math.max(0, Number(e.target.value) || 0))}
+                                 className="w-20 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-right focus:outline-none font-black"
+                               />
+                             </div>
+                             <div className="flex justify-between items-center text-[10px] font-bold text-slate-600">
+                               <span>TAXA (R$)</span>
+                               <input
+                                 type="number"
+                                 min={0}
+                                 step="0.01"
+                                 value={editTax}
+                                 onChange={(e) => setEditTax(Math.max(0, Number(e.target.value) || 0))}
+                                 className="w-20 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-right focus:outline-none font-black"
+                               />
+                             </div>
+                             <div className="flex justify-between items-center text-[10px] font-bold text-red-500">
+                               <div className="flex items-center gap-1">
+                                 <Tag size={10} />
+                                 <span>DESCONTO (R$)</span>
+                               </div>
+                               <input
+                                 type="number"
+                                 min={0}
+                                 step="0.01"
+                                 value={editDiscount}
+                                 onChange={(e) => setEditDiscount(Math.max(0, Number(e.target.value) || 0))}
+                                 className="w-20 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-right focus:outline-none font-black"
+                               />
+                             </div>
+                             <div className="flex justify-between items-center text-base font-black text-blue-600 pt-1.5 border-t border-slate-200">
+                               <span>TOTAL</span>
+                               <span>{formatPrice(editFinalTotal)}</span>
+                             </div>
+                           </div>
+                         );
+                       })()}
+
+                       <div className="flex gap-2">
+                         <Button
+                           variant="secondary"
+                           className="flex-1 py-3 rounded-xl font-bold uppercase tracking-widest text-[11px]"
+                           disabled={savingEdit}
+                           onClick={() => {
+                             populateEditState(selectedOrder);
+                             setIsEditing(false);
+                           }}
+                         >
+                           Cancelar
+                         </Button>
+                         <Button
+                           onClick={handleSaveEdit}
+                           disabled={editingItems.length === 0 || savingEdit}
+                           className="flex-1 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-100 flex items-center justify-center gap-2"
+                         >
+                           {savingEdit ? <Loader2 className="animate-spin" size={16} /> : "Salvar Alterações"}
+                         </Button>
+                       </div>
+                     </div>
+                   </div>
+                 </div>
+               ) : (
+                 <>
+                   <div className="flex-1 overflow-y-auto p-8 pt-6 space-y-6 custom-scrollbar">
                   <div className="space-y-3">
                       <div className="flex justify-between items-center px-1">
                          <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Itens do Pedido ({selectedOrder.items?.length || 0})</h3>
@@ -928,6 +1351,8 @@ export default function AdminOrders() {
                     <Button variant="primary" className="flex-1 py-4 font-bold uppercase tracking-widest text-xs bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => updateStatus(selectedOrder.id, 'DELIVERED')}>Concluir Pedido</Button>
                   )}
                </div>
+                 </>
+               )}
             </div>
          </div>
       )}

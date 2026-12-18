@@ -71,7 +71,7 @@ export async function PATCH(
   const { orderId } = await params;
   try {
     const body = await request.json();
-    const { status, items, notes, discount } = body;
+    const { status, items, notes, discount, shipping, tax } = body;
 
     const existingOrder = await prisma.order.findUnique({
       where: { id: orderId },
@@ -89,48 +89,141 @@ export async function PATCH(
       return NextResponse.json({ error: 'Não é possível editar pedidos já concluídos' }, { status: 400 });
     }
 
+    if (existingOrder.status === 'CANCELLED') {
+      return NextResponse.json({ error: 'Não é possível editar pedidos cancelados' }, { status: 400 });
+    }
+
     if (existingOrder.status === 'DISPATCHED') {
       if (status !== undefined && status !== 'DELIVERED' && status !== 'CANCELLED') {
         return NextResponse.json({ error: 'Pedidos despachados só podem ser concluídos ou cancelados' }, { status: 400 });
       }
-      if (items !== undefined || (discount !== undefined && Number(discount) !== existingOrder.discount) || notes !== undefined) {
+      if (
+        items !== undefined ||
+        notes !== undefined ||
+        (discount !== undefined && Number(discount) !== existingOrder.discount) ||
+        (shipping !== undefined && Number(shipping) !== existingOrder.shipping) ||
+        (tax !== undefined && Number(tax) !== existingOrder.tax)
+      ) {
         return NextResponse.json({ error: 'Não é possível editar itens de pedidos já despachados' }, { status: 400 });
       }
     }
 
-    const finalDiscount = discount !== undefined ? Number(discount) : existingOrder.discount;
-    const orderItems = items || existingOrder.items;
-    const subtotal = orderItems.reduce((acc: number, item: any) => acc + (item.price * item.quantity), 0);
-    const finalTotal = Math.max(0, subtotal + (existingOrder.shipping || 0) + (existingOrder.tax || 0) - finalDiscount);
+    const parseNonNegativeNumber = (value: unknown, fallback: number, label: string) => {
+      if (value === undefined) return { ok: true as const, value: fallback };
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return { ok: false as const, error: `${label} inválido` };
+      }
+      return { ok: true as const, value: parsed };
+    };
+
+    const discountRes = parseNonNegativeNumber(discount, existingOrder.discount || 0, 'Desconto');
+    if (!discountRes.ok) {
+      return NextResponse.json({ error: discountRes.error }, { status: 400 });
+    }
+    const shippingRes = parseNonNegativeNumber(shipping, existingOrder.shipping || 0, 'Frete');
+    if (!shippingRes.ok) {
+      return NextResponse.json({ error: shippingRes.error }, { status: 400 });
+    }
+    const taxRes = parseNonNegativeNumber(tax, existingOrder.tax || 0, 'Taxa');
+    if (!taxRes.ok) {
+      return NextResponse.json({ error: taxRes.error }, { status: 400 });
+    }
+
+    const finalDiscount = discountRes.value;
+    const finalShipping = shippingRes.value;
+    const finalTax = taxRes.value;
+
+    let normalizedItems: Array<{ productId: string; quantity: number; price: number }> | undefined;
+    if (items !== undefined) {
+      if (!Array.isArray(items) || items.length === 0) {
+        return NextResponse.json({ error: 'O pedido precisa ter pelo menos um item' }, { status: 400 });
+      }
+
+      normalizedItems = [];
+      for (const item of items) {
+        const productId = typeof item?.productId === 'string' ? item.productId.trim() : '';
+        const quantity = Number(item?.quantity);
+        const price = Number(item?.price);
+
+        if (
+          !productId ||
+          !Number.isInteger(quantity) ||
+          quantity < 0 ||
+          !Number.isFinite(price) ||
+          price < 0
+        ) {
+          return NextResponse.json({ error: 'Dados dos itens do pedido inválidos' }, { status: 400 });
+        }
+
+        normalizedItems.push({ productId, quantity, price });
+      }
+    }
+
+    const existingPickedByProduct = new Map<string, number>();
+    for (const existingItem of existingOrder.items) {
+      const prevPicked = existingPickedByProduct.get(existingItem.productId) || 0;
+      existingPickedByProduct.set(
+        existingItem.productId,
+        prevPicked + ((existingItem as any).pickedQuantity || 0)
+      );
+    }
+
+    const orderItems = normalizedItems || existingOrder.items;
+    const subtotal = orderItems.reduce(
+      (acc: number, item: any) => acc + (Number(item.price) * Number(item.quantity)),
+      0
+    );
+    const finalTotal = Math.max(0, subtotal + finalShipping + finalTax - finalDiscount);
 
     const order = await prisma.order.update({
       where: { id: orderId },
       data: {
-        status: status as OrderStatus || undefined,
+        status: (status as OrderStatus) || undefined,
         notes: notes !== undefined ? notes : undefined,
         discount: finalDiscount,
+        shipping: finalShipping,
+        tax: finalTax,
         totalPrice: finalTotal,
         deliveredAt: status === 'DELIVERED' ? new Date() : undefined,
-        items: items ? {
+        items: normalizedItems ? {
           deleteMany: {},
-          create: items.map((item: any) => ({
+          create: normalizedItems.map((item) => ({
             productId: item.productId,
             quantity: item.quantity,
             price: item.price,
+            pickedQuantity: Math.min(item.quantity, existingPickedByProduct.get(item.productId) || 0),
           }))
         } : undefined
       } as any,
+      include: {
+        items: {
+          include: {
+            product: true
+          }
+        },
+        user: {
+          select: {
+            name: true,
+            email: true,
+          }
+        }
+      }
     });
     
     // Sincroniza alterações ou cancelamento com o Fluxo de Caixa caso já exista cobrança emitida
     if (existingOrder.asaasPaymentId) {
       const orderNumber = existingOrder.displayId || orderId;
 
-      if (status === 'CANCELLED' && existingOrder.status !== 'CANCELLED') {
+      if (status === 'CANCELLED') {
         await deleteFactoryChargeFromCashFlow(existingOrder.asaasPaymentId);
       } else if (
         status !== 'CANCELLED' &&
-        (finalTotal !== existingOrder.totalPrice || items !== undefined || discount !== undefined)
+        (finalTotal !== existingOrder.totalPrice ||
+          normalizedItems !== undefined ||
+          discount !== undefined ||
+          shipping !== undefined ||
+          tax !== undefined)
       ) {
         const dueDate = existingOrder.asaasPaymentDueDate;
         if (dueDate) {
