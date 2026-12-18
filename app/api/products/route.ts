@@ -4,20 +4,10 @@ import prisma from '@/lib/prisma';
 export async function GET() {
   const products = await prisma.product.findMany({
     include: { category: true },
+    orderBy: { name: 'asc' },
   });
 
-  // Hack para Windows: busca barcodes via SQL puro para evitar travas de tipo Prisma
-  const barcodes = await prisma.$queryRawUnsafe<any[]>(`SELECT "id", "barcode" FROM "Product"`);
-
-  const formatted = products.map((p: any) => {
-    const b = barcodes.find((b: any) => b.id === p.id);
-    return {
-      ...p,
-      barcode: b ? b.barcode : null
-    };
-  });
-
-  return NextResponse.json(formatted);
+  return NextResponse.json(products);
 }
 
 export async function POST(request: Request) {

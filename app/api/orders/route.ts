@@ -24,47 +24,91 @@ export async function GET(request: NextRequest) {
     const { searchParams } = request.nextUrl;
     const limitParam = searchParams.get('limit');
     const offsetParam = searchParams.get('offset');
+    const statusParam = searchParams.get('status');
+    const paymentStatusParam = searchParams.get('paymentStatus');
+    const lite = searchParams.get('lite') === 'true';
 
-    const limit = limitParam ? parseInt(limitParam) : null;
-    const offset = offsetParam ? parseInt(offsetParam) : 0;
+    let limit: number | undefined;
+    if (limitParam !== null) {
+      const parsedLimit = parseInt(limitParam, 10);
+      if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+        limit = Math.min(200, Math.max(1, parsedLimit));
+      }
+    }
+
+    let offset = 0;
+    if (offsetParam !== null) {
+      const parsedOffset = parseInt(offsetParam, 10);
+      if (Number.isFinite(parsedOffset) && parsedOffset >= 0) {
+        offset = parsedOffset;
+      }
+    }
+
+    const where: Prisma.OrderWhereInput = {};
 
     // Filter by userId if the user is a CUSTOMER (not ADMIN, GESTOR, or SEPARADOR)
-    const roleFilter = role === 'CUSTOMER' 
-      ? Prisma.sql`AND o."userId" = ${userId}` 
-      : Prisma.empty;
+    if (role === 'CUSTOMER') {
+      where.userId = userId;
+    }
 
-    const limitClause = limit !== null 
-      ? Prisma.sql`LIMIT ${limit} OFFSET ${offset}` 
-      : Prisma.empty;
+    if (statusParam) {
+      const allowedStatuses = new Set<string>(Object.values(OrderStatus));
+      const validStatuses = statusParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => allowedStatuses.has(s)) as OrderStatus[];
+      if (validStatuses.length > 0) {
+        where.status = { in: validStatuses };
+      }
+    }
 
-    // Use raw SQL to ensure new fields are included even if Prisma client is outdated
-    const orders = await prisma.$queryRaw`
-      SELECT 
-        o.*,
-        u.name as "userName",
-        u.email as "userEmail"
-      FROM "Order" o
-      JOIN "User" u ON o."userId" = u.id
-      WHERE 1=1 ${roleFilter}
-      ORDER BY o."createdAt" DESC
-      ${limitClause}
-    `;
+    if (paymentStatusParam) {
+      const validPaymentStatuses = paymentStatusParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (validPaymentStatuses.length > 0) {
+        where.asaasPaymentStatus = { in: validPaymentStatuses };
+      }
+    }
 
-    // Fetch items separately for each order (simpler than complex raw join for nested items)
-    const ordersWithItems = await Promise.all((orders as any[]).map(async (order) => {
-      const items = await prisma.orderItem.findMany({
-        where: { orderId: order.id },
-        include: { product: true }
-      });
-      
-      return {
-        ...order,
-        user: { name: order.userName, email: order.userEmail },
-        items
-      };
-    }));
+    const orders = await prisma.order.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      skip: offset,
+      select: {
+        id: true,
+        displayId: true,
+        userId: true,
+        status: true,
+        totalPrice: true,
+        discount: true,
+        shipping: true,
+        tax: true,
+        receiverName: true,
+        notes: true,
+        deliveredAt: true,
+        asaasPaymentId: true,
+        asaasPaymentStatus: true,
+        asaasPaymentUrl: true,
+        asaasPaymentDueDate: true,
+        createdAt: true,
+        updatedAt: true,
+        user: {
+          select: { name: true, email: true },
+        },
+        ...(lite
+          ? {}
+          : {
+              items: {
+                include: { product: true },
+              },
+            }),
+      },
+    });
 
-    return NextResponse.json(ordersWithItems);
+    return NextResponse.json(orders);
   } catch (error: any) {
     console.error("GET Orders Error:", error);
     if (error.code === 'ERR_JWT_CLAIM_VALIDATION_FAILED' || error.name === 'JWTClaimValidationFailed') {

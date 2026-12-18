@@ -105,10 +105,21 @@ export default function UserOrders() {
     fetch("/api/auth/me").then(res => res.ok ? res.json() : null).then(data => setUser(data));
     fetchOrders();
     
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        fetchOrders(false, true, ordersLengthRef.current);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const interval = setInterval(() => {
-       fetchOrders(false, true, ordersLengthRef.current);
-    }, 10000);
-    return () => clearInterval(interval);
+      if (!document.hidden) {
+        fetchOrders(false, true, ordersLengthRef.current);
+      }
+    }, 20000);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
 

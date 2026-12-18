@@ -8,7 +8,7 @@ import { usePathname } from "next/navigation";
 
 export function AdminNotifications() {
   const [newOrder, setNewOrder] = useState<any>(null);
-  const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+  const lastOrderIdRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const pathname = usePathname();
 
@@ -19,16 +19,17 @@ export function AdminNotifications() {
     if (isLoginPage) return;
 
     const checkOrders = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
-        const res = await fetch("/api/orders");
+        const res = await fetch("/api/orders?limit=1&lite=true");
         if (!res.ok) return;
         const orders = await res.json();
         
-        if (orders.length > 0) {
+        if (Array.isArray(orders) && orders.length > 0) {
           const latestOrder = orders[0];
           
           // Verify if it's really a new order (based on ID)
-          if (lastOrderId && latestOrder.id !== lastOrderId) {
+          if (lastOrderIdRef.current && latestOrder.id !== lastOrderIdRef.current) {
             // New order detected!
             setNewOrder(latestOrder);
             if (audioRef.current) {
@@ -36,7 +37,7 @@ export function AdminNotifications() {
             }
           }
           
-          setLastOrderId(latestOrder.id);
+          lastOrderIdRef.current = latestOrder.id;
         }
       } catch (err) {
         console.error("Failed to poll orders:", err);
@@ -46,9 +47,19 @@ export function AdminNotifications() {
     // Initial check to set the baseline
     checkOrders();
 
-    const interval = setInterval(checkOrders, 5000); // Poll every 5 seconds
-    return () => clearInterval(interval);
-  }, [lastOrderId, isLoginPage]);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        checkOrders();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const interval = setInterval(checkOrders, 15000); // Poll every 15 seconds
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isLoginPage]);
 
   if (isLoginPage) return null;
 

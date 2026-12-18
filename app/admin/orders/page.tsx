@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Button } from "@/components/ui-button";
 import { 
   Clock, CheckCircle2, Truck, CheckCircle, XCircle, 
@@ -41,24 +41,73 @@ export default function AdminOrders() {
   const [editTax, setEditTax] = useState<number>(0);
   const [editNotes, setEditNotes] = useState<string>("");
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
+  const [creatingOrder, setCreatingOrder] = useState<boolean>(false);
   const [itemsCollapsed, setItemsCollapsed] = useState(true);
+
+  const PAGE_SIZE = 50;
+  const [pageLimit, setPageLimit] = useState<number>(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+
+  const isInteractingRef = useRef(false);
+  const pageLimitRef = useRef(PAGE_SIZE);
+  const activeFilterRef = useRef(activeFilter);
+  const paymentFilterRef = useRef(paymentFilter);
+
+  useEffect(() => {
+    isInteractingRef.current = Boolean(isCreating || selectedOrder || confirmDispatch || confirmCancel);
+  }, [isCreating, selectedOrder, confirmDispatch, confirmCancel]);
+
+  useEffect(() => {
+    pageLimitRef.current = pageLimit;
+  }, [pageLimit]);
+
+  useEffect(() => {
+    activeFilterRef.current = activeFilter;
+  }, [activeFilter]);
+
+  useEffect(() => {
+    paymentFilterRef.current = paymentFilter;
+  }, [paymentFilter]);
 
   const router = useRouter();
 
   const EDITABLE_STATUSES = ["PLACED", "CONFIRMED", "PREPARING", "READY_FOR_PICKUP"];
   const canEditOrder = (order: any) => Boolean(order && EDITABLE_STATUSES.includes(order.status));
 
-  const fetchOrders = async () => {
-    const res = await fetch("/api/orders");
+  const fetchOrders = useCallback(async (limitOverride?: number, statusOverride?: string, paymentOverride?: string) => {
+    const limitToLoad = limitOverride ?? pageLimitRef.current;
+    const statusVal = statusOverride ?? activeFilterRef.current;
+    const payVal = paymentOverride ?? paymentFilterRef.current;
+
+    const params = new URLSearchParams();
+    params.set("limit", String(limitToLoad));
+    params.set("offset", "0");
+
+    if (statusVal !== "ALL") {
+      params.set("status", statusVal === "PREPARING" ? "PREPARING,READY_FOR_PICKUP" : statusVal);
+    }
+    if (payVal !== "ALL") {
+      params.set("paymentStatus", payVal === "CONFIRMED" ? "CONFIRMED,RECEIVED" : payVal);
+    }
+
+    const res = await fetch(`/api/orders?${params.toString()}`);
+    if (!res.ok) {
+      setLoading(false);
+      return;
+    }
     const data = await res.json();
-    if (Array.isArray(data)) setOrders(data);
+    if (Array.isArray(data)) {
+      setOrders(data);
+      setHasMore(data.length >= limitToLoad);
+    }
     setLoading(false);
-  };
+  }, []);
 
   const fetchProducts = async () => {
     const res = await fetch("/api/products");
     const data = await res.json();
-    setProducts(data);
+    if (Array.isArray(data)) setProducts(data);
   };
 
   const fetchUsers = async () => {
@@ -68,12 +117,46 @@ export default function AdminOrders() {
   };
 
   useEffect(() => {
-    fetchOrders();
     fetchProducts();
     fetchUsers();
-    const interval = setInterval(fetchOrders, 10000); 
-    return () => clearInterval(interval);
-  }, []);
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && !isInteractingRef.current) {
+        fetchOrders();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    const interval = setInterval(() => {
+      if (!isInteractingRef.current && !document.hidden) {
+        fetchOrders();
+      }
+    }, 15000);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [fetchOrders]);
+
+  useEffect(() => {
+    setPageLimit(PAGE_SIZE);
+    pageLimitRef.current = PAGE_SIZE;
+    fetchOrders(PAGE_SIZE, activeFilter, paymentFilter);
+  }, [activeFilter, paymentFilter, fetchOrders]);
+
+  const handleLoadMore = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const nextLimit = pageLimit + PAGE_SIZE;
+      setPageLimit(nextLimit);
+      pageLimitRef.current = nextLimit;
+      await fetchOrders(nextLimit);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const populateEditState = (order: any) => {
     const clonedItems = (order.items || []).map((item: any) => ({
@@ -97,6 +180,19 @@ export default function AdminOrders() {
     populateEditState(order);
     setIsEditing(false);
     setItemsCollapsed(true);
+
+    if (order.status === "DELIVERED" && !order.signature) {
+      fetch(`/api/orders/${order.id}`)
+        .then(res => (res.ok ? res.json() : null))
+        .then(fullOrder => {
+          if (fullOrder?.signature) {
+            setSelectedOrder((prev: any) =>
+              prev && prev.id === order.id ? { ...prev, signature: fullOrder.signature } : prev
+            );
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleOpenEdit = (order: any) => {
@@ -190,7 +286,7 @@ export default function AdminOrders() {
 
   const hasAutoOpenedOrderRef = useRef(false);
   useEffect(() => {
-    if (hasAutoOpenedOrderRef.current || orders.length === 0) return;
+    if (hasAutoOpenedOrderRef.current || loading) return;
     if (typeof window === "undefined") return;
     const orderIdParam = new URLSearchParams(window.location.search).get("orderId")?.trim();
     if (!orderIdParam) return;
@@ -200,8 +296,19 @@ export default function AdminOrders() {
     if (matched) {
       hasAutoOpenedOrderRef.current = true;
       handleOpenModal(matched);
+      return;
     }
-  }, [orders]);
+
+    hasAutoOpenedOrderRef.current = true;
+    fetch(`/api/orders/${encodeURIComponent(orderIdParam)}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(fullOrder => {
+        if (fullOrder?.id) {
+          handleOpenModal(fullOrder);
+        }
+      })
+      .catch(() => {});
+  }, [orders, loading]);
 
   const updateStatus = async (orderId: string, status: string) => {
     await fetch(`/api/orders/${orderId}`, {
@@ -297,11 +404,12 @@ export default function AdminOrders() {
   };
 
   const handleCreateOrder = async () => {
-    if (!selectedUser || cart.length === 0) return;
+    if (!selectedUser || cart.length === 0 || creatingOrder) return;
 
     const subtotal = cart.reduce((acc, item) => acc + item.price * item.quantity, 0);
     const finalTotal = Math.max(0, subtotal - discount);
 
+    setCreatingOrder(true);
     try {
       const res = await fetch("/api/orders", {
         method: "POST",
@@ -330,6 +438,8 @@ export default function AdminOrders() {
       }
     } catch (error) {
       alert("Erro ao criar pedido");
+    } finally {
+      setCreatingOrder(false);
     }
   };
 
@@ -351,7 +461,7 @@ export default function AdminOrders() {
     { label: "Cancelados", value: "CANCELLED" },
   ];
 
-  const filteredOrders = orders.filter(o => {
+  const filteredOrders = useMemo(() => orders.filter(o => {
     const matchesStatus = activeFilter === "ALL" || 
       (activeFilter === "PREPARING" ? ["PREPARING", "READY_FOR_PICKUP"].includes(o.status) : o.status === activeFilter);
       
@@ -359,16 +469,44 @@ export default function AdminOrders() {
       (paymentFilter === "CONFIRMED" ? ["CONFIRMED", "RECEIVED"].includes(o.asaasPaymentStatus) : o.asaasPaymentStatus === paymentFilter);
       
     return matchesStatus && matchesPayment;
-  });
+  }), [orders, activeFilter, paymentFilter]);
 
-  const filteredUsers = users.filter(u => 
-    u.name?.toLowerCase().includes(userSearch.toLowerCase()) || 
-    u.email?.toLowerCase().includes(userSearch.toLowerCase())
-  );
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.toLowerCase();
+    if (!q) return users;
+    return users.filter(u => 
+      u.name?.toLowerCase().includes(q) || 
+      u.email?.toLowerCase().includes(q)
+    );
+  }, [users, userSearch]);
 
-  const filteredProducts = products.filter(p => 
-    p.name.toLowerCase().includes(productSearch.toLowerCase())
-  );
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.toLowerCase();
+    if (!q) return products;
+    return products.filter(p => p.name.toLowerCase().includes(q));
+  }, [products, productSearch]);
+
+  const filteredEditProducts = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    if (!q) return products;
+    return products.filter(p => p.name.toLowerCase().includes(q));
+  }, [products, searchQuery]);
+
+  const cartMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const item of cart) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [cart]);
+
+  const editingItemsMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const item of editingItems) {
+      map.set(item.productId, item);
+    }
+    return map;
+  }, [editingItems]);
 
   if (loading) return (
     <div className="flex h-[80vh] items-center justify-center">
@@ -636,6 +774,20 @@ export default function AdminOrders() {
         </div>
       </div>
 
+      {hasMore && (
+        <div className="flex justify-center pt-2">
+          <Button
+            variant="secondary"
+            onClick={handleLoadMore}
+            disabled={loadingMore}
+            className="px-6 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-black uppercase tracking-widest text-slate-600 flex items-center gap-2"
+          >
+            {loadingMore ? <Loader2 className="animate-spin" size={16} /> : null}
+            {loadingMore ? "Carregando..." : "Carregar mais pedidos"}
+          </Button>
+        </div>
+      )}
+
       {/* Manual Order Modal (Creating) */}
       {isCreating && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
@@ -662,7 +814,7 @@ export default function AdminOrders() {
                <div className="flex-1 overflow-y-auto p-6 pt-0 space-y-4 custom-scrollbar">
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                     {filteredProducts.map(p => {
-                      const cartItem = cart.find(item => item.id === p.id);
+                      const cartItem = cartMap.get(p.id);
                       const quantity = cartItem?.quantity || 0;
                       
                       return (
@@ -852,10 +1004,10 @@ export default function AdminOrders() {
 
                   <Button 
                     onClick={handleCreateOrder}
-                    disabled={!selectedUser || cart.length === 0}
-                    className="w-full py-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-100 transition-all active:scale-[0.98]"
+                    disabled={!selectedUser || cart.length === 0 || creatingOrder}
+                    className="w-full py-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black uppercase tracking-widest text-[11px] shadow-lg shadow-blue-100 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
                   >
-                    Finalizar e Criar
+                    {creatingOrder ? <Loader2 className="animate-spin" size={16} /> : "Finalizar e Criar"}
                   </Button>
                </div>
             </div>
@@ -946,10 +1098,8 @@ export default function AdminOrders() {
 
                      <div className="flex-1 overflow-y-auto p-5 pt-0 custom-scrollbar">
                        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                         {products
-                           .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                           .map(p => {
-                             const existingItem = editingItems.find(item => item.productId === p.id);
+                         {filteredEditProducts.map(p => {
+                             const existingItem = editingItemsMap.get(p.id);
                              const quantity = existingItem?.quantity || 0;
 
                              return (

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui-button";
-import { ShoppingBasket, Search, Plus, Minus, X, LogOut } from "lucide-react";
+import { ShoppingBasket, Search, Plus, Minus, X, LogOut, Loader2 } from "lucide-react";
 import { formatPrice } from "@/lib/utils";
 
 export default function UserMenu() {
@@ -12,6 +12,7 @@ export default function UserMenu() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [showCart, setShowCart] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -50,6 +51,27 @@ export default function UserMenu() {
     }));
   };
 
+  const productsByCategory = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const product of products) {
+      const list = map.get(product.categoryId);
+      if (list) {
+        list.push(product);
+      } else {
+        map.set(product.categoryId, [product]);
+      }
+    }
+    return map;
+  }, [products]);
+
+  const cartMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const item of cart) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [cart]);
+
   const total = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
   const placeOrder = async () => {
@@ -58,7 +80,9 @@ export default function UserMenu() {
       window.location.href = "/user/login";
       return;
     }
+    if (cart.length === 0 || submittingOrder) return;
 
+    setSubmittingOrder(true);
     try {
       const res = await fetch("/api/orders", {
         method: "POST",
@@ -86,6 +110,8 @@ export default function UserMenu() {
     } catch (err) {
       console.error("Order error:", err);
       alert("Erro ao conectar com o servidor.");
+    } finally {
+      setSubmittingOrder(false);
     }
   };
 
@@ -129,8 +155,8 @@ export default function UserMenu() {
           <section key={cat.id} className="space-y-3">
             <h2 className="text-sm font-black text-slate-400 uppercase tracking-widest px-2">{cat.name}</h2>
             <div className="grid grid-cols-1 gap-4">
-              {products.filter(p => p.categoryId === cat.id).map(product => {
-                const cartItem = cart.find(item => item.id === product.id);
+              {(productsByCategory.get(cat.id) || []).map(product => {
+                const cartItem = cartMap.get(product.id);
                 return (
                   <div key={product.id} className="bg-white border border-slate-200 shadow-sm flex items-center justify-between p-4 rounded-[1.25rem] hover:border-blue-300 transition-all duration-300 active:scale-[0.98]">
                     <div className="space-y-0.5">
@@ -237,8 +263,8 @@ export default function UserMenu() {
                   </div>
                 );
               })()}
-              <Button className="w-full py-6 text-lg" disabled={cart.length === 0} onClick={placeOrder}>
-                Finalizar Pedido
+              <Button className="w-full py-6 text-lg flex items-center justify-center gap-2" disabled={cart.length === 0 || submittingOrder} onClick={placeOrder}>
+                {submittingOrder ? <Loader2 className="animate-spin" size={18} /> : "Finalizar Pedido"}
               </Button>
             </div>
           </div>

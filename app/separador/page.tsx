@@ -13,18 +13,35 @@ export default function SeparadorDashboard() {
   const router = useRouter();
 
   const fetchOrders = async () => {
-    const res = await fetch("/api/orders");
+    const res = await fetch("/api/orders?status=PREPARING");
+    if (!res.ok) {
+      setLoading(false);
+      return;
+    }
     const data = await res.json();
-    // Only show orders in PREPARING status
-    const preparingOrders = data.filter((o: any) => o.status === "PREPARING");
-    setOrders(preparingOrders);
+    if (Array.isArray(data)) {
+      setOrders(data);
+    }
     setLoading(false);
   };
 
   useEffect(() => {
     fetchOrders();
-    const interval = setInterval(fetchOrders, 10000);
-    return () => clearInterval(interval);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        fetchOrders();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        fetchOrders();
+      }
+    }, 15000);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   if (loading) {

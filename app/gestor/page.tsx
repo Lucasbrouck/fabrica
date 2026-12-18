@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui-button";
 import { Clock, CheckCircle2, Truck, CheckCircle, XCircle, ShoppingBasket, Plus, Minus, X, Search, FileText, Loader2, LogOut } from "lucide-react";
 import { formatPrice } from "@/lib/utils";
@@ -17,7 +17,12 @@ export default function OrderMonitor() {
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmDispatch, setConfirmDispatch] = useState<any | null>(null);
   const [asaasLoading, setAsaasLoading] = useState(false);
+  const isModalOpenRef = useRef(false);
   const router = useRouter();
+
+  useEffect(() => {
+    isModalOpenRef.current = Boolean(selectedOrder || confirmDispatch);
+  }, [selectedOrder, confirmDispatch]);
 
   const handleLogout = async () => {
     try {
@@ -29,9 +34,13 @@ export default function OrderMonitor() {
   };
 
   const fetchOrders = async () => {
-    const res = await fetch("/api/orders");
+    const res = await fetch("/api/orders?status=PLACED,PREPARING,READY_FOR_PICKUP,DISPATCHED");
+    if (!res.ok) {
+      setLoading(false);
+      return;
+    }
     const data = await res.json();
-    setOrders(data);
+    if (Array.isArray(data)) setOrders(data);
     setLoading(false);
   };
 
@@ -44,8 +53,21 @@ export default function OrderMonitor() {
   useEffect(() => {
     fetchOrders();
     fetchProducts();
-    const interval = setInterval(fetchOrders, 10000); 
-    return () => clearInterval(interval);
+    const onVisibilityChange = () => {
+      if (!document.hidden && !isModalOpenRef.current) {
+        fetchOrders();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const interval = setInterval(() => {
+      if (!document.hidden && !isModalOpenRef.current) {
+        fetchOrders();
+      }
+    }, 15000);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   const handleOpenModal = (order: any) => {

@@ -59,6 +59,10 @@ model Ticket {
   evidences   TicketEvidence[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([orderId])
 }
 
 model TicketEvidence {
@@ -85,6 +89,8 @@ model Product {
   orderItems  OrderItem[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@index([categoryId])
 }
 
 model Order {
@@ -112,6 +118,11 @@ model Order {
 
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
+
+  @@index([createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([asaasPaymentStatus])
 }
 
 model OrderItem {
@@ -124,4 +135,7 @@ model OrderItem {
   price     Float
   pickedQuantity Int @default(0)
   createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
 }
